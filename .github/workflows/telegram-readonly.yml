@@ -1,0 +1,89 @@
+name: Telegram read-only diagnostic
+on:
+  push:
+    branches: [telegram-secure-check]
+permissions: {}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Read-only Bot API checks
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+        shell: bash
+        run: |
+          umask 077
+          cat > receipt-cert.pem <<'CERT'
+          -----BEGIN CERTIFICATE-----
+          MIIELTCCApWgAwIBAgIUZ1jGL1nuDEtp8D+6unWTcqCfWrwwDQYJKoZIhvcNAQEL
+          BQAwJjEkMCIGA1UEAwwbVGVsZWdyYW0gZGlhZ25vc3RpYyByZWNlaXB0MB4XDTI2
+          MTIxNTIyMDkyMloXDTI3MDMxNTIyMDkyMlowJjEkMCIGA1UEAwwbVGVsZWdyYW0g
+          ZGlhZ25vc3RpYyByZWNlaXB0MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKC
+          AYEAss4TWZtFtHvE4MJwr9HUuqCVp6Nr3YUmYOpQ0kW+epeaW+qNniSrhXSywxcJ
+          TIEOBQxbghOrVsv9dKcd8JYU9vB/VW1kvcv5IQpCBAw2rQOPKj2mTpkt5niTNmuZ
+          J3OXSjPIbehbVXT1H+h9Hc3vMdvGaSKL/tvgI3eqRgYCe6efaES5d5//MkSlV1cT
+          2a7rexsyJGksE1Xs8hiR2v8ZSKyIB80Yv9Fjuw4j+9Vjn5pfUeLys3b5YnvgnIwC
+          3sNKZs26YUTDeC9DOd+1ofOSs9+VJxRIxqzpCoU1X+9fBiV3cdZeEY3Ra6m/VcBR
+          gQpRf56MvMI3I7+czp412stG7mijpxo9WPCPYJZ/5p8V5Yd99RoHB5QhJhMn0QfR
+          nlh0sZlqHzkQL6ap1MW7AfS94DNo87vWhKhPEF2N41nj1QsVB/d3SEtsC8+8Ojzn
+          vNhZd7CXDvZiGWvPb2EaTWjOxFEcYYBskEkPyn8RG6/I2fEIUKUU6s0ylGfaZzeT
+          IBepAgMBAAGjUzBRMB0GA1UdDgQWBBT6+3eCMpVpKcBw+8jUfPxK+CF3uzAfBgNV
+          HSMEGDAWgBT6+3eCMpVpKcBw+8jUfPxK+CF3uzAPBgNVHRMBAf8EBTADAQH/MA0G
+          CSqGSIb3DQEBCwUAA4IBgQBVMHNrnbSjL9iSvnYrqBKE4Il4oN49M9x0MbBva8n2
+          LUxQ3KcWZh+YqpHLp0Rf7IFQXgoLj/WwmErj89/x1vBnN6dUYsmSS191SidXNfQF
+          GdsEPNX/TE+qqvg1A+bYmiSU3rPoB2nFna3ZUKDWCeXWXTLsAMaHRJQHcSzyvpLL
+          evbunhEgV68PTZL9tBKZ3NnvQjh8kp/lNQ6W/G1Hzqism/k6U85A4sVUQtyolIAm
+          5l5HIsmQ+jyNbjl3hjS5WnSScROc+/YJ27I26fKujnAjT9koMRfb4BT0LXC68cBH
+          lYS7Go/tZQKui9S9bdRz2BNNZxCl3XchuyB5DE5U9/4Ztor4cH6VoizbMbATJ+wH
+          xMCRc/i5+qFGRP2+E1L0rsdrneR5IdL8SIYm0J4Vx76q2YxDrVCt/s73vh4C5d36
+          i9jCE+qF9p2wal3mnG5GW3YyewQPlZ3QCDt3D6mvd6lEQJrIUASuRYJ2k+V429is
+          YhRBZavix0bx5nj9hEA14p4=
+          -----END CERTIFICATE-----
+          CERT
+          python3 - <<'PY'
+          import os, re, sys, json, hashlib, base64, subprocess, urllib.request, urllib.error
+          
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+          
+          methods = ('getMe','getWebhookInfo','getMyCommands','getChatMenuButton','getMyStarBalance','getStarTransactions')
+          token = os.environ.get('TELEGRAM_BOT_TOKEN','').strip()
+          if not re.fullmatch(r'[0-9]+:[A-Za-z0-9_-]+',token):
+              print('AUTH_REQUIRED: TELEGRAM_BOT_TOKEN missing or invalid format')
+              sys.exit(1)
+          report = {}
+          try:
+              for method in methods:
+                  try:
+                      url = 'https://api.telegram.org/bot' + token + '/' + method
+                      body = b'{"limit":100}' if method == 'getStarTransactions' else b'{}'
+                      req = urllib.request.Request(url, data=body, headers={'Content-Type':'application/json'}, method='POST')
+                      with urllib.request.build_opener(NoRedirect()).open(req,timeout=15) as response:
+                          data = json.load(response)
+                      ok = data.get('ok') is True
+                      report[method] = {'ok':ok,'result':data.get('result') if ok else None,'error_code':data.get('error_code') if not ok else None}
+                  except urllib.error.HTTPError as exc:
+                      report[method] = {'ok':False,'error_code':exc.code}
+                  except Exception:
+                      report[method] = {'ok':False,'error_code':'NETWORK_OR_PARSE'}
+                  if method == 'getMe':
+                      ident = report[method].get('result') or {}
+                      digest = hashlib.sha256(ident.get('username','').lower().encode()).hexdigest()
+                      report['identity_match'] = report[method]['ok'] and digest == '88eb132b7a5b4230acf0bda75125dbb75ede9131fac5f17288c3bd8c4013e9ad'
+                      if not report['identity_match']:
+                          break
+              payload = json.dumps(report,ensure_ascii=False).encode()
+              proc = subprocess.run(['openssl','cms','-encrypt','-binary','-aes-256-cbc','-outform','DER','receipt-cert.pem'],input=payload,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,check=True)
+              encrypted = base64.b64encode(proc.stdout).decode()
+              for offset in range(0,len(encrypted),3000):
+                  print('ENCRYPTED_RECEIPT_PART=' + encrypted[offset:offset+3000])
+              print('Identity check:', 'PASS' if report.get('identity_match') else 'FAIL')
+              for method in methods:
+                  print(method + ': ' + ('PASS' if report.get(method,{}).get('ok') else 'FAIL_OR_NOT_RUN'))
+              sys.exit(int(not report.get('identity_match') or any(not report.get(m,{}).get('ok') for m in methods)))
+          except Exception:
+              print('DIAGNOSTIC_ERROR: details suppressed')
+              sys.exit(1)
+          PY
