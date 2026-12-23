@@ -8,6 +8,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 4
     steps:
+      - name: Verify Telegram credential
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+        shell: bash
+        run: |
+          if [[ -z "$TELEGRAM_BOT_TOKEN" ]]; then
+            echo "::error::Required Actions secret TELEGRAM_BOT_TOKEN is not configured"
+            exit 1
+          fi
       - name: Read-only Bot API checks
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
@@ -43,11 +52,11 @@ jobs:
           CERT
           python3 - <<'PY'
           import os, re, sys, json, hashlib, base64, subprocess, urllib.request, urllib.error
-          
+
           class NoRedirect(urllib.request.HTTPRedirectHandler):
               def redirect_request(self, *args, **kwargs):
                   return None
-          
+
           methods = ('getMe','getWebhookInfo','getMyCommands','getChatMenuButton','getMyStarBalance','getStarTransactions')
           token = os.environ.get('TELEGRAM_BOT_TOKEN','').strip()
           if not re.fullmatch(r'[0-9]+:[A-Za-z0-9_-]+',token):
